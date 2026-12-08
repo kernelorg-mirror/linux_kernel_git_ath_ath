@@ -17,7 +17,7 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/average.h>
 #include <linux/of.h>
-#include <linux/rhashtable.h>
+#include <linux/hashtable.h>
 #include "qmi.h"
 #include "htc.h"
 #include "wmi.h"
@@ -159,6 +159,7 @@ enum ath12k_hw_rev {
 	ATH12K_HW_QCC2072_HW10,
 	ATH12K_HW_IPQ5424_HW10,
 	ATH12K_HW_QCN6432_HW10,
+	ATH12K_HW_QCN9575_HW20,
 };
 
 #define ATH12K_IRQ_NUM_MAX 57
@@ -525,8 +526,8 @@ struct ath12k_link_sta {
 	 /* for firmware use only */
 	u8 link_idx;
 
-	/* peer addr based rhashtable list pointer */
-	struct rhash_head rhash_addr;
+	/* node for ar->arsta_hlist, the peer addr keyed hash table */
+	struct hlist_node hash_node;
 };
 
 struct ath12k_sta {
@@ -675,11 +676,21 @@ struct ath12k {
 	/* protects the radio specific data like debug stats, ppdu_stats_info stats,
 	 * vdev_stop_status info, scan data, ath12k_sta info, ath12k_link_vif info,
 	 * channel context data, test mode data, regd_channel_update_queue,
-	 * peer_delete_waits.
+	 * peer_delete_waits, arsta hash table (arsta_hlist/arsta_hash_bits).
 	 */
 	spinlock_t data_lock;
 
 	struct list_head arvifs;
+
+	/* per-radio hash buckets for station address lookup */
+	struct hlist_head *arsta_hlist;
+
+	/*
+	 * Number of bits used to size arsta_hlist (arsta_hlist has
+	 * BIT(arsta_hash_bits) buckets).
+	 */
+	u8 arsta_hash_bits;
+
 	/* should never be NULL; needed for regular htt rx */
 	struct ieee80211_channel *rx_channel;
 
@@ -956,6 +967,7 @@ struct ath12k_mem_profile_based_param {
 enum ath12k_device_family {
 	ATH12K_DEVICE_FAMILY_START,
 	ATH12K_DEVICE_FAMILY_WIFI7 = ATH12K_DEVICE_FAMILY_START,
+	ATH12K_DEVICE_FAMILY_WIFI8,
 	ATH12K_DEVICE_FAMILY_MAX,
 };
 
@@ -1116,6 +1128,8 @@ struct ath12k_base {
 		size_t m3_len;
 		const u8 *aux_uc_data;
 		size_t aux_uc_len;
+		const u8 *mcss_uc_data;
+		size_t mcss_uc_len;
 
 		DECLARE_BITMAP(fw_features, ATH12K_FW_FEATURE_COUNT);
 		bool fw_features_valid;
@@ -1166,9 +1180,6 @@ struct ath12k_base {
 	 * during the initial phase of probe later.
 	 */
 	const struct ieee80211_ops *ath12k_ops;
-
-	struct rhashtable *rhead_sta_addr;
-	struct rhashtable_params rhash_sta_addr_param;
 
 	struct {
 		const struct ath12k_msi_config *config;
